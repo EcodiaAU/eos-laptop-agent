@@ -2,7 +2,8 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!--
   Keeps the live Claude OAuth session from reaching its hard expiry (a fresh login is
-  granted about 28.5 days, measured on the 2026-11-22 renewal, not the 30 once assumed).
+  granted 28.5 to 29.9 days, measured on the 2026-11-22 and 2026-12-04 renewals, not the
+  flat 30 once assumed).
 
   The session expiry is claudeAiOauth.refreshTokenExpiresAt in the Keychain entry
   "Claude Code-credentials". Access-token refreshes never move it. When it lapsed on
@@ -35,13 +36,14 @@
   either handle is only accepted if it carries this flow's own OAuth state. Drop
   IMSG_SEND_TO once the +61 number delivers again (board a08e1b34).
 
-  KILIMANJARO WINDOW (2026-11-23, lane cowork.infra-lane-R2, TEMPORARY). The 11-22 relogin
-  ends 2026-12-20T20:45Z (21 Dec 06:45 AEST). At the 10-day threshold the first link would
-  go out 11 Dec, leaving three fire-days before Tate climbs Kilimanjaro (14 to 22 Dec, home
-  23 Dec), and the login would lapse while he is on the mountain. RELOGIN_DAYS_LEFT=20 starts
-  the daily link on 1 Dec instead, thirteen fire-days before the climb; one tap gives a new
-  end near 30 Dec, past his return. Remove the key (back to 10) once that renewal lands, or
-  every renewal re-asks about 8.5 days later. Board d9fbf031.
+  KILIMANJARO WINDOW (2026-11-23 to 2026-12-08, lane cowork.infra-lane-R2, REVERTED). The
+  11-22 relogin ended 2026-12-20T20:45Z, which fell on the planned Kilimanjaro climb (14 to
+  22 Dec), so RELOGIN_DAYS_LEFT=20 moved the first daily link from 11 Dec to 1 Dec. Tate
+  tapped the fourth early link on 4 Dec and the guard logged RENEWED at 08:06:02Z, new end
+  2027-01-03T04:40:40Z (a 29.86-day grant). The key was removed on 8 Dec, so the threshold
+  is back at the default 10 and the next ask is the 24 Dec fire. The climb itself was
+  dropped (Tate was booked home 8 Dec). Raise the key again only for a known no-signal stretch,
+  and remove it after that renewal, or every renewal re-asks within ten days. Board d9fbf031.
 
   Install:
     cp launchd/au.ecodia.claude-relogin-guard.plist ~/Library/LaunchAgents/
@@ -63,7 +65,6 @@
     <key>DYLD_FALLBACK_LIBRARY_PATH</key><string>/Users/ecodia/.ecodiaos/node22-compat/lib</string>
     <key>IMSG_SEND_TO</key><string>tate.donohoe@gmail.com</string>
     <key>IMSG_TATE_HANDLES</key><string>+61404247153,tate.donohoe@gmail.com</string>
-    <key>RELOGIN_DAYS_LEFT</key><string>20</string>
   </dict>
   <key>StartCalendarInterval</key><dict>
     <key>Hour</key><integer>17</integer><key>Minute</key><integer>43</integer>
