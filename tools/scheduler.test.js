@@ -226,7 +226,10 @@ test('leaseDueRows: SQL contains FOR UPDATE SKIP LOCKED and limit param', async 
 
   await scheduler.leaseDueRows(3)
 
-  const q = pool._queries[0]
+  // The live-worker ceiling (2026-12-11) counts live tabs first, so find the lease
+  // query by shape rather than position. The stub's count reply has no rows, so the
+  // ceiling fails open and the requested limit (3) reaches the lease.
+  const q = pool._queries.find(x => x.sql.includes('FOR UPDATE SKIP LOCKED'))
   assert(q && q.sql.includes('FOR UPDATE SKIP LOCKED'), 'leaseDueRows: FOR UPDATE SKIP LOCKED in SQL')
   assert(q && q.params.indexOf(3) !== -1, 'leaseDueRows: limit param (3) passed')
   assert(q && q.sql.toLowerCase().includes("status = 'active'"), 'leaseDueRows: filters status=active')

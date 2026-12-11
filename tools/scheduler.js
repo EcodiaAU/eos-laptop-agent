@@ -139,6 +139,15 @@ const WORKTREE_GIT_TIMEOUT_MS = 30_000
 const POLL_INTERVAL_MS = 30_000
 const STALE_LEASE_INTERVAL_MS = 60_000
 const DISPATCH_LIMIT = 5
+// Ceiling on concurrently live worker tabs (see leaseDueRows). 0 disables it.
+const MAX_LIVE_WORKERS = parseInt(process.env.SCHEDULER_MAX_LIVE_WORKERS, 10) >= 0
+  ? parseInt(process.env.SCHEDULER_MAX_LIVE_WORKERS, 10)
+  : 6
+const LIVE_WORKER_COUNT_SQL =
+  "SELECT count(*)::int AS c FROM os_scheduled_tasks " +
+  "WHERE status IN ('running', 'dispatching') AND archived_at IS NULL " +
+  "AND leased_at > NOW() - INTERVAL '3 hours'"
+exports.MAX_LIVE_WORKERS = MAX_LIVE_WORKERS
 // 2026-05-29 ultracode audit H5 fix. Was 30000, below the 84.5s cold-MCP
 // observed floor + spike margin per worker-ack-timeout doctrine. On timeout
 // the launch-lock released, defeating the cred-rotation serialisation.
@@ -1627,8 +1636,25 @@ exports.runCountAnomalyForRow = function runCountAnomalyForRow(row, now) {
 exports._poolForLiveness = function _poolForLiveness() { return getPool() }
 
 exports.leaseDueRows = async function leaseDueRows(limit) {
-  const n = (typeof limit === 'number' && limit > 0) ? limit : DISPATCH_LIMIT
+  let n = (typeof limit === 'number' && limit > 0) ? limit : DISPATCH_LIMIT
   const pool = getPool()
+  // 2026-12-11 (Tate fleet cut): a hard ceiling on LIVE worker tabs. Until now the
+  // only bound was DISPATCH_LIMIT per 30s pass, so nothing stopped 20 tabs running
+  // at once on one Claude plan. A due row over the ceiling simply stays due and
+  // leases on a later pass once a slot frees; it is never dropped. Rows leased more
+  // than 3h ago do not count, so a zombie 'running' row cannot wedge the fleet.
+  // Fails open on a count error: a broken ceiling must not stall dispatch.
+  if (MAX_LIVE_WORKERS > 0) {
+    try {
+      const live = await pool.query(LIVE_WORKER_COUNT_SQL)
+      const c = Number(live && live.rows && live.rows[0] && live.rows[0].c)
+      if (Number.isFinite(c)) {
+        const room = MAX_LIVE_WORKERS - c
+        if (room <= 0) return []
+        n = Math.min(n, room)
+      }
+    } catch (_) { /* fail open */ }
+  }
   const leaseId = 'scheduler-' + process.pid + '-' + Date.now()
   // 2026-06-01 Phase A2: exclude paused (last_status='paused') and cancelled
   // (archived_at IS NOT NULL OR last_status='cancelled') rows. User-control
