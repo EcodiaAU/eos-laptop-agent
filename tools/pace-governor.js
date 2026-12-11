@@ -66,6 +66,9 @@ const FREEZE_EXEMPT_RE = /(^|\n)[ \t\n\r\f\v]*FREEZE-EXEMPT/
 
 const FROZEN = { frozen: true }
 
+// Boot marker: proves a reload picked up the five-hour cap hold (tools/cap-hold.js).
+try { process.stderr.write('[scheduler] pace-governor: five-hour cap hold armed (cap-hold.js, 2026-12-11)\n') } catch (_) {}
+
 // ── injectable effects (tests never touch the network, Keychain or registry file) ──
 let _deps = {}
 function _setDeps(d) { _deps = d || {}; _reset() }
