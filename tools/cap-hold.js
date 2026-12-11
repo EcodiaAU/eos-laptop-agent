@@ -10,13 +10,17 @@
 // The scheduler kept leasing straight into the cap: from 19:11 to 23:27Z it opened a new
 // worker tab every 3 to 4 minutes and each one died on the banner the moment it started.
 //
-// Two detectors existed and both were blind:
-//   - the usage endpoint no longer returns a session (5-hour) row at all; its `limits`
-//     list carried only the two weekly rows on 2026-12-11, so utilization_5h reads 0
-//     while every chat is capped;
-//   - real-limit-watch.js matched /You've hit your (session|weekly) limit/, and the
-//     banner now says "5-hour limit".
-// So the banner in the transcripts is the only reliable signal, and this module reads it.
+// The signal existed and nothing on the lease path read it:
+//   - the usage endpoint carries a 5-hour (session) row ONLY while that cap binds: the
+//     failover canary read tate@ used_5h 1.0, capped, at 2026-12-10T22:17Z, and after the
+//     lift at 01:20Z on 12-11 the `limits` list held only the two weekly rows with
+//     five_hour at 0 and no reset. The pace governor brakes on the weekly figure alone,
+//     so that reading never reached a lease decision;
+//   - real-limit-watch.js, the only 5-hour watcher, runs inside usage-poller, which is
+//     held down on purpose (board 2502a396), and its regex matched
+//     /You've hit your (session|weekly) limit/ while the banner now says "5-hour limit".
+// The banner in the transcripts is the most direct signal (it also carries the reset
+// time), and this module reads it.
 //
 // WHAT IT DOES
 // scan() reads the tail of every transcript touched in the last WINDOW_MS and returns the
