@@ -175,13 +175,89 @@ function resolveBankCsvAccount(msg) {
     if (a) return { account: a, via: 'navDom-hidden-account-field' }
   }
   const ctx = String(msg.pageContext || '')
-  if (!ctx) return { account: null, via: 'no account tag, no navDom account, no pageContext' }
-  if (msg.pageContextSha256 && crypto.createHash('sha256').update(ctx).digest('hex') !== msg.pageContextSha256) {
+  // An integrity failure is a STOP, not a fall-through: the page text no longer matches what the
+  // phone signed, so nothing about this message is read further, the CSV content included.
+  if (ctx && msg.pageContextSha256 && crypto.createHash('sha256').update(ctx).digest('hex') !== msg.pageContextSha256) {
     return { account: null, via: 'pageContext hash mismatch' }
   }
-  const hits = Object.keys(BA_ACCOUNT_MAP).filter(num => ctx.includes(num))
-  if (hits.length === 1) return { account: BA_ACCOUNT_MAP[hits[0]], via: 'pageContext:' + hits[0] }
-  return { account: null, via: hits.length ? `ambiguous (${hits.length} account numbers on page)` : 'no known account number on page' }
+  let pageVia = 'no account tag, no navDom account, no pageContext'
+  if (ctx) {
+    const hits = Object.keys(BA_ACCOUNT_MAP).filter(num => ctx.includes(num))
+    if (hits.length === 1) return { account: BA_ACCOUNT_MAP[hits[0]], via: 'pageContext:' + hits[0] }
+    pageVia = hits.length ? `ambiguous (${hits.length} account numbers on page)` : 'no known account number on page'
+  }
+  // 4. the CSV's own content (CSV-CONTENT-TIER, 2026-12-11). Reached only when every tier above gave up.
+  let csvText = ''
+  try { csvText = Buffer.from(String(msg.value || ''), 'base64').toString('utf8') } catch (_e) { csvText = '' }
+  const c = accountFromCsvContent(csvText, ctx)
+  if (c.account) return { account: c.account, via: c.via }
+  return { account: null, via: pageVia + '; ' + c.via }
+}
+
+// ---- CSV-CONTENT-TIER (2026-12-11, bankfeed lane F1) ----
+// On 2026-12-10 Tate's one-tap delivered 4 CSVs and only 1 was attributed: navDom carried all 4
+// numbers (BA's account picker) and pageContext listed 2 to 4, so 3 statements sat unimported and
+// a hand import was needed. The statement itself carries evidence the tiers above never read.
+//
+// Signals, each computed independently:
+//   card     a card suffix in a description ("...AU#6773(Ref.123)"). Cards are bound to one account.
+//            Ledger probe 2026-12-11 over every staged row since 2026-07-08: #6773 appears ONLY on
+//            ba_ecodia (48 rows), #4451 ONLY on ba_personal (155 rows), and no other suffix exists.
+//            Savings accounts carry no card. An unknown suffix (a replacement card) is no evidence.
+//   excl     counterparty exclusion. A statement never names its OWN number in a transfer line
+//            ("Transfer to SAV 12579148", "Received from SAV 12566110"); same probe, zero rows on any
+//            account name that account's own number. Every number named there is excluded.
+//   page     the hash-verified page numbers MINUS those counterparties. The page lists the selected
+//            account plus the counterparties shown in its history; the counterparties are now known.
+//   header   the FIRST "Acc NNNNNNNN / Avail." block in pageContext, the selected-account header
+//            (offset 905-940 on every capture to date, so the 4000-char cut never reaches it).
+//            Corroborates or vetoes only, never resolves alone: it rests on BA's page layout, and a
+//            layout change must cost us an unattributed CSV, never a wrong one.
+// Rule: card, excl (only when exactly one account survives) and page (only when exactly one number
+// remains) are the resolving signals. Attribute when at least one resolves and EVERY signal that
+// spoke, header included, names the same account. Any signal naming an account the statement lists
+// as a counterparty, or two signals disagreeing, is a contradiction and returns null. NEVER guess.
+// Backtest over all 40 bank-csv captures in vault_inbox: see vault-pull-attribution.test.js.
+const CARD_SUFFIX_MAP = { '6773': 'ba_ecodia', '4451': 'ba_personal' }
+const CARD_RE = /#(\d{4})\(Ref\./g
+const COUNTERPARTY_RE = /\b(?:Transfer to|Received from|Transfer from) SAV (\d{8})\b/g
+const HEADER_RE = /\bAcc (\d{8})\s*\n\s*Avail\./
+
+function accountFromCsvContent(csvText, pageContext) {
+  const tag = 'csv-content'
+  let rows
+  try { rows = parseCsv(String(csvText || '')) } catch (_e) { rows = [] }
+  const header = rows.shift()
+  if (!header || !header.join(',').includes('Transaction Description')) return { account: null, via: tag + ': no BA statement body' }
+  const cards = new Set(), unknownCards = new Set(), cps = new Set()
+  for (const r of rows) {
+    const d = String(r[2] || '')
+    for (const m of d.matchAll(CARD_RE)) (CARD_SUFFIX_MAP[m[1]] ? cards : unknownCards).add(m[1])
+    for (const m of d.matchAll(COUNTERPARTY_RE)) if (BA_ACCOUNT_MAP[m[1]]) cps.add(m[1])
+  }
+  const numOf = (acct) => Object.keys(BA_ACCOUNT_MAP).find(n => BA_ACCOUNT_MAP[n] === acct)
+  const spoke = {}
+  const cardAccts = new Set([...cards].map(c => CARD_SUFFIX_MAP[c]))
+  if (cardAccts.size > 1) return { account: null, via: `${tag}: conflicting card suffixes #${[...cards].join(' #')}` }
+  if (cardAccts.size === 1) spoke['card#' + [...cards][0]] = [...cardAccts][0]
+  const survivors = Object.keys(BA_ACCOUNT_MAP).filter(n => !cps.has(n))
+  if (survivors.length === 1) spoke.excl = BA_ACCOUNT_MAP[survivors[0]]
+  const ctx = String(pageContext || '')
+  if (ctx) {
+    const left = Object.keys(BA_ACCOUNT_MAP).filter(n => ctx.includes(n) && !cps.has(n))
+    if (left.length === 1) spoke['page-minus-counterparties'] = BA_ACCOUNT_MAP[left[0]]
+  }
+  const resolving = Object.keys(spoke)
+  const hm = ctx.match(HEADER_RE)
+  if (hm && BA_ACCOUNT_MAP[hm[1]]) spoke.header = BA_ACCOUNT_MAP[hm[1]]
+  const evidence = `cards=[${[...cards, ...[...unknownCards].map(c => c + '?')].join(',')}] counterparties=[${[...cps].join(',')}] survivors=${survivors.length}`
+  if (!resolving.length) return { account: null, via: `${tag}: no resolving signal (${evidence})` }
+  for (const [sig, acct] of Object.entries(spoke)) {
+    if (cps.has(numOf(acct))) return { account: null, via: `${tag}: ${sig} names ${acct}, which this statement lists as a counterparty (${evidence})` }
+  }
+  const named = new Set(Object.values(spoke))
+  if (named.size !== 1) return { account: null, via: `${tag}: signals disagree ${JSON.stringify(spoke)} (${evidence})` }
+  return { account: [...named][0], via: `${tag}:${Object.keys(spoke).join('+')}` }
 }
 
 // Merge post-login DOM recon pages into the per-requestId recon file, NEVER clobbering. Two
@@ -712,6 +788,8 @@ module.exports = {
   stageGroupedBaRows, parseCsv, parseBaCsvRows, importBankCsv, BA_CSV_ACCOUNTS, resolveBankCsvAccount,
   // Build 29 post-Search DOM recon merge (no-clobber, richest-per-URL) + navDom hidden-field attribution
   mergeReconPages, accountFromNavDom, isApprovalRequestId,
+  // CSV-content attribution tier (card suffix + counterparty exclusion + page minus counterparties)
+  accountFromCsvContent, CARD_SUFFIX_MAP,
 }
 
 if (require.main === module) {
