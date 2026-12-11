@@ -1677,6 +1677,28 @@ exports.leaseDueRows = async function leaseDueRows(limit) {
   // them. evaluate() never throws and fails open, because this function's caller
   // pages Tate on a throw.
   const pace = await readPaceGovernor()
+  // 2026-12-11 five-hour cap hold: lease nothing while the plan is capped (see
+  // tools/cap-hold.js). Every due row gets the hold signature so the deferral is
+  // visible on the row; next_run_at is left alone so the row leases on the first
+  // pass after the reset. Fails open: a signature-write error still holds this pass.
+  if (pace && pace.active && pace.holdAll) {
+    if (pace.signature) {
+      try {
+        await pool.query(
+          `UPDATE os_scheduled_tasks d
+           SET last_error = $1, retry_count = ${exports.EFFECTIVE_RETRY_COUNT_SQL}, updated_at = NOW()
+           WHERE d.status = 'active' AND d.archived_at IS NULL
+             AND (d.last_status IS NULL OR d.last_status NOT IN ('paused', 'cancelled'))
+             AND (d.austerity_paused IS NOT TRUE OR d.type <> 'cron')
+             AND (d.next_run_at IS NULL OR d.next_run_at <= NOW())
+             AND (d.chain_after IS NULL OR d.next_run_at IS NOT NULL)
+             AND d.last_error IS DISTINCT FROM $1`,
+          [pace.signature]
+        )
+      } catch (_) { /* the hold still applies this pass */ }
+    }
+    return []
+  }
   const paceDefer = !!(pace && pace.active && pace.defer && Array.isArray(pace.coreCrons))
   // Clause and parameters are built together: with no governor module there is no
   // clause AND no extra parameters, since a bind carrying unreferenced $N fails.
@@ -1872,7 +1894,8 @@ exports.paceDispatchGate = async function paceDispatchGate(pool, row) {
     const f = await pool.query(
       `SELECT name, type, prompt FROM os_scheduled_tasks WHERE id = $1`, [row.id])
     const fresh = f.rows[0] || null
-    if (!fresh || _paceGovernor.isCoreRow(fresh, _austerityCfg)) return false
+    // A five-hour cap hold releases core rows too: a capped plan cannot run them.
+    if (!fresh || (!pace.holdAll && _paceGovernor.isCoreRow(fresh, _austerityCfg))) return false
     await pool.query(
       `UPDATE os_scheduled_tasks
        -- PRE-SPAWN-BAIL: the pace governor releases the lease here BEFORE any worker

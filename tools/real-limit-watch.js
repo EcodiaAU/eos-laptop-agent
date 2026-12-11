@@ -31,7 +31,9 @@ const path = require('path')
 const os = require('os')
 const { spawnSync, spawn } = require('child_process')
 
-const REAL_LIMIT_RE = /You've hit your (session|weekly) limit/
+// 2026-12-11: the session banner now reads "5-hour limit"; the old (session|weekly)
+// alternation matched none of the 149 cap stops in the four days to 2026-12-11.
+const REAL_LIMIT_RE = /You've hit your (session|weekly|5-hour|[A-Za-z0-9-]+) limit/
 const DEFAULT_FRESH_MS = 12 * 60 * 1000          // act only on a cap-hit seen in the last 12min
 const DEFAULT_ALERT_COOLDOWN_MS = 60 * 60 * 1000 // rate-limit the no-target SMS
 const POST_SWITCH_GRACE_MS = 30 * 60 * 1000      // window in which a fresh cap is presumed a lagging re-injection from the account we just switched off

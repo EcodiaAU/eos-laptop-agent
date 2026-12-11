@@ -73,6 +73,8 @@ function dep(name) {
   if (_deps[name]) return _deps[name]
   if (name === 'registry') return require('./accounts-registry')
   if (name === 'probe') return require('./usage-real').probeAccount
+  // Under test (_setDeps called) the live transcript scan must never leak in.
+  if (name === 'capHold') return Object.keys(_deps).length ? () => ({ hold: false }) : require('./cap-hold').evaluateCached
   if (name === 'now') return Date.now
   if (name === 'log') return (s) => process.stderr.write(s + '\n')
   return null
@@ -205,6 +207,23 @@ async function evaluateInner(opts) {
   }
   const short = enabled[0]
   const account = short + '@'
+
+  // 2026-12-11 FIVE-HOUR CAP HOLD (tools/cap-hold.js). While the one plan is at its
+  // 5-hour limit every tab this scheduler opens dies on the cap banner before it does
+  // anything, core crons and continuity included, so the hold leases NOTHING. Rows are
+  // not touched beyond a visible signature and lease on the first pass after the reset,
+  // or sooner the moment any chat answers again. Fail-open: a throw means no hold.
+  let cap = null
+  try { cap = dep('capHold')({ now }) } catch (_) { cap = null }
+  if (cap && cap.hold) {
+    const sig = SIG_PREFIX + ' held, ' + account + ' ' + cap.reason +
+      ' (every row waits for the reset; nothing is dispatched into a capped plan)'
+    logOnce('caphold:' + cap.until, '[scheduler] pace-governor: HOLD ALL (' + account + ' ' + cap.reason + ')')
+    return { active: true, defer: true, holdAll: true, failOpen: false, reason: cap.reason,
+      rule: 'five-hour-cap', account, used: null, elapsed: null, coreCrons: null,
+      until: cap.until, signature: sig }
+  }
+
   const coreCrons = coreCronNames(opts.austerityCfg)
   if (!coreCrons) {
     logOnce('nocfg', '[scheduler] pace-governor: austerity band table UNAVAILABLE, core crons cannot be ' +
